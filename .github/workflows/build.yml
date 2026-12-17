@@ -1,0 +1,119 @@
+name: Build AweGPT (Android + Windows)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-apk:
+    name: Android Universal APK (armeabi-v7a + arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build release APK
+        run: gradle -p android --no-daemon :app:assembleRelease
+
+      - name: Rename APK
+        shell: bash
+        run: |
+          mkdir -p dist/android
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            dist/android/AweGPT-Android-Universal.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AweGPT-Android-Universal
+          path: dist/android/AweGPT-Android-Universal.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-exe:
+    name: Windows 10/11 EXE
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pc/requirements.txt
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r pc/requirements.txt
+          pip install pyinstaller
+
+      - name: Build standalone EXE
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --console `
+            --name AweGPT `
+            pc/awegpt_pc.py
+
+      - name: Stage Windows build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
+          Copy-Item dist/AweGPT.exe dist/windows/AweGPT-Windows-x64.exe
+
+      - name: Upload Windows EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: AweGPT-Windows-x64
+          path: dist/windows/AweGPT-Windows-x64.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Attach builds to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ android-apk, windows-exe ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AweGPT-Android-Universal
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AweGPT-Windows-x64
+          path: release-assets
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/AweGPT-Android-Universal.apk
+            release-assets/AweGPT-Windows-x64.exe
+          generate_release_notes: true
