@@ -20,6 +20,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.awegpt.ai.AweLm
+import com.awegpt.ai.Diag
 import com.awegpt.ai.Presets
 import com.awegpt.ai.Song
 import com.awegpt.touch.AweTouchService
@@ -43,6 +44,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.init(applicationContext)
+        val died = Diag.lastRunDied()
         Store.loadCalib(this)?.let { Session.calib = it }
 
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
@@ -71,8 +74,10 @@ class MainActivity : ComponentActivity() {
         btn("8 · Abrir FL + reproducir macro 'import'") { openFlAndImport() }
         btn("9 · DIBUJAR carril elegido con gestos (5 s para ir a FL)") { drawLane() }
 
+        btn("Ver / copiar registro de diagnóstico") { showLog() }
         setContentView(ScrollView(this).apply { addView(col) })
         refresh()
+        if (died) showLog("La composición anterior se cortó (la app se cerró). Último registro:")
     }
 
     private fun withService(f: (AweTouchService) -> Unit) {
@@ -142,6 +147,17 @@ class MainActivity : ComponentActivity() {
     }
 
     // ───────── IA en el dispositivo (ONNX Runtime) ─────────
+    private fun showLog(title: String = "Registro de diagnóstico") {
+        val text = Diag.tail().ifBlank { "(vacío)" }
+        AlertDialog.Builder(this).setTitle(title).setMessage(text)
+            .setPositiveButton("Copiar") { _, _ ->
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("AweGPT", text))
+                Toast.makeText(this, "Copiado: pégalo en el chat", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cerrar", null).show()
+    }
+
     private fun composeDialog() {
         if (composing) return Toast.makeText(this, "Ya hay una composición en curso", Toast.LENGTH_SHORT).show()
         val names = Presets.all.keys.toList()
@@ -152,6 +168,7 @@ class MainActivity : ComponentActivity() {
     private fun composeAi(preset: String) {
         composing = true
         info.text = "Cargando el modelo…"
+        Diag.log("COMPOSE_START $preset")
         Thread {
             try {
                 val model = lm ?: AweLm(applicationContext).also { lm = it }
@@ -160,8 +177,10 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread { info.text = "Componiendo con IA ($preset)… compás $i/$n" }
                 }
                 val bytes = song.toMidi()
+                Diag.log("COMPOSE_OK ${song.noteCount} notas, ${bytes.size} bytes")
                 runOnUiThread { onComposed(bytes, "awegpt_ia_${preset}_$seed.mid", song) }
             } catch (t: Throwable) {                       // OOM, ONNX Runtime no cargado, asset ausente…
+                Diag.log("COMPOSE_ERR ${android.util.Log.getStackTraceString(t)}")
                 runOnUiThread {
                     composing = false
                     info.text = "Error al componer: ${t.javaClass.simpleName}: ${t.message}"
@@ -174,7 +193,8 @@ class MainActivity : ComponentActivity() {
         composing = false
         Session.midiBytes = bytes
         Session.midiName = name
-        Session.parsed = MidiParser.parse(bytes)
+        Session.parsed = runCatching { MidiParser.parse(bytes) }
+            .onFailure { Diag.log("parse del MIDI generado falló: $it") }.getOrNull()
         laneIdx = 0
         refresh()
         AlertDialog.Builder(this).setTitle("Canción lista")

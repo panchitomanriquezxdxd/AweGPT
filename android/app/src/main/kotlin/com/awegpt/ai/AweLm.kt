@@ -5,7 +5,6 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import org.json.JSONObject
-import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.Random
 import kotlin.math.exp
@@ -34,23 +33,27 @@ class AweLm(ctx: Context) : AutoCloseable {
     val meta: Meta
 
     init {
-        fun asset(n: String) = ctx.assets.open(n).use { it.readBytes() }
+        fun asset(n: String) = ctx.assets.open(n).use { it.readBytes() }.also { Diag.log("asset $n: ${it.size} bytes") }
         meta = Meta(String(asset("awe_meta.json"), Charsets.UTF_8))
+        Diag.log("creando sesión ONNX (prefill)")
         prefill = env.createSession(asset("awe_prefill.onnx"), OrtSession.SessionOptions())
+        Diag.log("creando sesión ONNX (step)")
         step = env.createSession(asset("awe_step.onnx"), OrtSession.SessionOptions())
+        Diag.log("modelo cargado")
     }
 
     override fun close() { prefill.close(); step.close() }
 
-    private class Out(val logits: FloatArray, val past: FloatArray, val len: Int)
+    /** Resultado de una pasada: logits copiados (4 KB) y la caché KV se queda DENTRO de ONNX Runtime
+     *  (se reutiliza como entrada del paso siguiente sin pasar por la memoria de Java). */
+    private class Out(val res: OrtSession.Result, val logits: FloatArray, val present: OnnxTensor, val len: Int) {
+        fun close() = res.close()
+    }
 
     private fun readOut(res: OrtSession.Result, len: Int): Out {
         val lg = (res[0] as OnnxTensor).floatBuffer
-        val ps = (res[1] as OnnxTensor).floatBuffer
         val logits = FloatArray(lg.remaining()).also { lg.get(it) }
-        val past = FloatArray(ps.remaining()).also { ps.get(it) }
-        res.close()
-        return Out(logits, past, len)
+        return Out(res, logits, res[1] as OnnxTensor, len)
     }
 
     private fun runPrefill(ids: IntArray): Out {
@@ -58,11 +61,9 @@ class AweLm(ctx: Context) : AutoCloseable {
         return t.use { readOut(prefill.run(mapOf("ids" to it)), ids.size) }
     }
 
-    private fun runStep(id: Int, past: FloatArray, len: Int): Out {
+    private fun runStep(id: Int, prev: Out): Out {
         val ids = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(id.toLong())), longArrayOf(1, 1))
-        val shape = longArrayOf(meta.layers.toLong(), 2, 1, meta.heads.toLong(), len.toLong(), meta.headDim.toLong())
-        val pt = OnnxTensor.createTensor(env, FloatBuffer.wrap(past), shape)
-        return ids.use { a -> pt.use { b -> readOut(step.run(mapOf("ids" to a, "past" to b)), len + 1) } }
+        return ids.use { readOut(step.run(mapOf("ids" to it, "past" to prev.present)), prev.len + 1) }
     }
 
     // ───────── restricciones (port de awegpt_lm.note_mask) ─────────
@@ -118,11 +119,13 @@ class AweLm(ctx: Context) : AutoCloseable {
                             rng: Random, temperature: Float, topK: Int, strict: Boolean): List<Int> {
         val notesOk = noteMask(ref, keyPc, major, strict)
         var cur = runPrefill(window + hdr)
+        Diag.log("prefill ok (${window.size + hdr.size} tokens)")
         val out = ArrayList<Int>()
         var curPos = -1
         var lastNote = -1
         var state = 0                                        // 0 inicio · 1 tras POS · 2 tras NOTE · 3 tras DV
         val allowed = BooleanArray(T.VOCAB)
+        try {
         repeat(420) {
             java.util.Arrays.fill(allowed, false)
             when (state) {
@@ -144,7 +147,12 @@ class AweLm(ctx: Context) : AutoCloseable {
                 else -> state = 3
             }
             if (window.size + hdr.size + out.size >= meta.ctx - 1) return out
-            cur = runStep(tk, cur.past, cur.len)
+            val next = runStep(tk, cur)
+            cur.close()
+            cur = next
+        }
+        } finally {
+            cur.close()
         }
         return out
     }
@@ -179,6 +187,7 @@ class AweLm(ctx: Context) : AutoCloseable {
                 val ev = generateBar(win.toIntArray(), hdr, ref, keyPc, major, rng, temperature, topK, strict)
                 done += hdr + ev.toIntArray()
                 bars += Triple(done.size - 1, ref, T.barEvents(ev, ref))
+                Diag.log("compás ${done.size}/$total (${ev.size} tokens)")
                 progress(done.size, total)
             }
             t0 += sec.bars * T.BAR
