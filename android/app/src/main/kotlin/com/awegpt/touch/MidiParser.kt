@@ -43,8 +43,16 @@ object MidiParser {
             var tick = 0L
             var status = 0
             var name = ""
-            val open = HashMap<Int, LongArray>()                 // ch*128+pitch -> [inicio, velocity]
+            // ch*128+pitch -> cola FIFO de [inicio, velocity]. Antes era un solo valor por clave: si llegaba un
+            // note_on del mismo pitch con el anterior aún abierto, el primero se perdía y el segundo quedaba cortado.
+            val open = HashMap<Int, ArrayDeque<LongArray>>()
             val byCh = HashMap<Int, MutableList<Note>>()
+            fun close(key: Int, at: Long) {
+                val st = open[key]?.removeFirstOrNull() ?: return
+                val s0 = (st[0] * scale).toInt()
+                val e0 = (at * scale).toInt()
+                byCh.getOrPut(key / 128) { ArrayList() } += Note(key % 128, s0, maxOf(1, e0 - s0), st[1].toInt(), key / 128)
+            }
 
             while (r.p < end) {
                 tick += r.vlq()
@@ -75,19 +83,17 @@ object MidiParser {
                             val d1 = r.u8()
                             val d2 = r.u8()
                             if (hi == 0x90 && d2 > 0) {
-                                open[ch * 128 + d1] = longArrayOf(tick, d2.toLong())
+                                open.getOrPut(ch * 128 + d1) { ArrayDeque() }.addLast(longArrayOf(tick, d2.toLong()))
                             } else if (hi == 0x80 || (hi == 0x90 && d2 == 0)) {
-                                open.remove(ch * 128 + d1)?.let { st ->
-                                    val s0 = (st[0] * scale).toInt()
-                                    val e0 = (tick * scale).toInt()
-                                    byCh.getOrPut(ch) { ArrayList() } += Note(d1, s0, maxOf(1, e0 - s0), st[1].toInt(), ch)
-                                }
+                                close(ch * 128 + d1, tick)
                             }
                         }
                     }
                 }
             }
             r.p = end
+            // notas sin note_off al final de la pista: se cierran en el último tick en vez de perderse
+            for (key in open.keys.toList()) while (open[key]?.isNotEmpty() == true) close(key, tick)
 
             for ((ch, list) in byCh.toSortedMap()) {
                 val label = when {

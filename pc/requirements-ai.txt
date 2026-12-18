@@ -1,0 +1,3 @@
+# Extras para la IA (no hacen falta para el generador por reglas ni para el .exe)
+torch>=2.2            # motor neuronal (--engine neural) y entrenamiento (ml/)
+anthropic>=0.40       # chat con personalidad (pc/awegpt_chat.py)

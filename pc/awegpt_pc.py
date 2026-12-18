@@ -8,6 +8,7 @@ lo más cómodo para importar en FL Studio Mobile (un MIDI por canal/instrumento
 
 Uso:
     python awegpt_pc.py --preset epic --seed 7 --stems
+    python awegpt_pc.py --preset epic --seed 7 --engine neural        # el modelo de IA escribe las notas
     python awegpt_pc.py --preset pibby --out pibby.mid --fl       # importa en FL (PC)
     python awegpt_pc.py --check salida.mid                        # valida un .mid
 
@@ -69,30 +70,55 @@ ORDER = {"note_off": 0, "pitchwheel": 1, "note_on": 2}
 
 
 class Lane:
+    """Un instrumento = un canal MIDI. Guarda notas y bends como datos; los eventos MIDI se
+    generan en `events()` tras `normalize()`, que garantiza que ningún pitch se solape consigo mismo
+    (un note_on con otro del mismo pitch aún abierto hace que el note_off del primero corte el segundo)."""
+
     def __init__(self, name, ch, program):
         self.name, self.ch, self.program = name, ch, program
-        self.ev = []           # (tick, Message)
-        self.nnotes = 0
+        self.notes = []        # [tick, dur, pitch, vel]
+        self.bends = []        # (tick, valor)
+
+    @property
+    def nnotes(self):
+        return len(self.notes)
 
     def note(self, t, d, p, v):
-        p = max(0, min(127, int(p)))
-        v = max(1, min(127, int(v)))
-        t = max(0, int(t))
-        d = max(1, int(d))
-        self.ev.append((t, Message("note_on", channel=self.ch, note=p, velocity=v)))
-        self.ev.append((t + d, Message("note_off", channel=self.ch, note=p, velocity=0)))
-        self.nnotes += 1
+        self.notes.append([max(0, int(t)), max(1, int(d)),
+                           max(0, min(127, int(p))), max(1, min(127, int(v)))])
 
     def bend(self, t, val):
-        self.ev.append((max(0, int(t)), Message("pitchwheel", channel=self.ch,
-                                                pitch=max(-8192, min(8191, int(val))))))
+        self.bends.append((max(0, int(t)), max(-8192, min(8191, int(val)))))
+
+    def normalize(self):
+        """Orden estable y recorte de solapes del mismo pitch (la nota anterior termina donde empieza la nueva).
+        Dos notas del mismo pitch que empiezan en el mismo tick son un duplicado: se conserva la más larga."""
+        by_pitch = {}
+        for n in sorted(self.notes, key=lambda n: (n[2], n[0], -n[1])):
+            lst = by_pitch.setdefault(n[2], [])
+            if lst and lst[-1][0] == n[0]:
+                continue                                   # duplicado exacto de inicio
+            if lst and lst[-1][0] + lst[-1][1] > n[0]:
+                lst[-1][1] = n[0] - lst[-1][0]             # recorta la anterior
+            lst.append(n)
+        self.notes = sorted((n for lst in by_pitch.values() for n in lst), key=lambda n: (n[0], n[2]))
+
+    def events(self):
+        self.normalize()
+        ev = []
+        for t, d, p, v in self.notes:
+            ev.append((t, Message("note_on", channel=self.ch, note=p, velocity=v)))
+            ev.append((t + d, Message("note_off", channel=self.ch, note=p, velocity=0)))
+        for t, val in self.bends:
+            ev.append((t, Message("pitchwheel", channel=self.ch, pitch=val)))
+        return ev
 
     def track(self, tempo_events=None, ts=True):
         tr = MidiTrack()
         tr.append(MetaMessage("track_name", name=self.name, time=0))
         if ts:
             tr.append(MetaMessage("time_signature", numerator=4, denominator=4, time=0))
-        merged = list(self.ev)
+        merged = self.events()
         for tk, bpm in (tempo_events or []):
             merged.append((tk, MetaMessage("set_tempo", tempo=bpm2tempo(bpm))))
         if self.ch != 9:
@@ -197,9 +223,14 @@ def chroma_run(L, t, a, b, step, vel):
     return t
 
 
-def scoop(L, t, dur, p, vel, depth=-4096):
+def scoop(L, t, dur, p, vel, depth=-4096, harmony=()):
+    """Nota con 'scoop' (entra desafinada y sube). El pitch-bend es por canal, no por nota:
+    las notas de `harmony` [(pitch, vel)...] suenan a la vez y comparten la misma curva.
+    (Antes la armonía llamaba a scoop() otra vez y las dos curvas se pisaban en el mismo canal.)"""
     L.bend(t, depth)
     L.note(t, dur, p, vel)
+    for hp, hv in harmony:
+        L.note(t, dur, hp, hv)
     for i in range(1, 7):
         L.bend(t + int(dur * .35 * i / 6), int(depth * (1 - i / 6)))
     L.bend(t + dur, 0)
@@ -217,42 +248,35 @@ def vocal_duel(opp, ply, t0, sec, rng):
         t1 = chroma_run(who, t, base, base + rng.choice((5, 7, 9)), step, 105)
         top = base + 12 if lead else base + 7
         dur = BAR - (t1 - t) + BAR // 2
-        scoop(who, t1, dur, top, 112)
-        if sec.inten > .9:
-            scoop(who, t1, dur, top + 3, 85, depth=-2048)
+        scoop(who, t1, dur, top, 112, harmony=[(top + 3, 85)] if sec.inten > .9 else ())
 
 
 # ───────────────────────── humanize (opcional) ─────────────────────────
 def humanize(lanes, rng, jitter=2, vel=6):
+    """Jitter de inicio (la duración se conserva) y de velocidad. Los pitch-bends no se tocan."""
     for L in lanes.values():
         if L.ch == 9:
             continue
-        new, off_shift = [], {}
-        for t, m in L.ev:
-            if m.type == "note_on":
-                dt = rng.randint(-jitter, jitter)
-                key = (m.note, t)
-                off_shift[key] = dt
-                new.append((max(0, t + dt), m.copy(velocity=max(1, min(127, m.velocity + rng.randint(-vel, vel))))))
-            elif m.type == "note_off":
-                new.append((t, m))
-            else:
-                new.append((t, m))
-        L.ev = new
+        for n in L.notes:
+            n[0] = max(0, n[0] + rng.randint(-jitter, jitter))
+            n[3] = max(1, min(127, n[3] + rng.randint(-vel, vel)))
+        L.normalize()
 
 
 # ───────────────────────── ensamblado ─────────────────────────
+INSTRUMENTS = [  # (nombre, canal MIDI, programa GM) - el orden es el de los tokens del modelo (ml/)
+    ("Drums", 9, 0), ("Bass", 1, 34), ("Guitar", 2, 30), ("Strings", 3, 48),
+    ("Piano", 4, 0), ("Vocal Opp", 5, 80), ("Vocal Ply", 6, 80),
+]
+
+
+def make_lanes():
+    return {n: Lane(n, ch, pr) for n, ch, pr in INSTRUMENTS}
+
+
 def build(sections, seed=None, do_humanize=False):
     rng = random.Random(seed)
-    lanes = {
-        "Drums": Lane("Drums", 9, 0),
-        "Bass": Lane("Bass", 1, 34),
-        "Guitar": Lane("Guitar", 2, 30),
-        "Strings": Lane("Strings", 3, 48),
-        "Piano": Lane("Piano", 4, 0),
-        "Vocal Opp": Lane("Vocal Opp", 5, 80),
-        "Vocal Ply": Lane("Vocal Ply", 6, 80),
-    }
+    lanes = make_lanes()
     tempos, t = [], 0
     for sec in sections:
         tempos.append((t, sec.bpm))
@@ -265,6 +289,8 @@ def build(sections, seed=None, do_humanize=False):
         t += sec.bars * BAR
     if do_humanize:
         humanize(lanes, rng)
+    for L in lanes.values():
+        L.normalize()
     return lanes, tempos, t
 
 
@@ -307,34 +333,51 @@ def write_stems(lanes, tempos, outdir, stem):
 
 # ───────────────────────── validación ─────────────────────────
 def check(path):
+    """Valida un .mid: notas colgadas, note_off sin note_on y notas del mismo pitch SOLAPADAS en un canal
+    (el note_off de la primera cortaría la segunda en casi todos los sintetizadores y en el parser de Android)."""
     mid = MidiFile(path)
     print(f"{path}: type={mid.type} ppq={mid.ticks_per_beat} pistas={len(mid.tracks)}")
     ok = True
     for tr in mid.tracks:
-        t, open_, n, tempos, bends = 0, {}, 0, [], 0
+        t, open_, n, tempos, bends, overlaps = 0, {}, 0, [], 0, 0
         for m in tr:
             t += m.time
             if m.type == "set_tempo":
                 tempos.append((t, round(tempo2bpm(m.tempo))))
             elif m.type == "note_on" and m.velocity > 0:
-                open_[(m.channel, m.note)] = open_.get((m.channel, m.note), 0) + 1
+                k = (m.channel, m.note)
+                if open_.get(k, 0) > 0:
+                    overlaps += 1
+                open_[k] = open_.get(k, 0) + 1
                 n += 1
             elif m.type in ("note_off", "note_on"):
                 open_[(m.channel, m.note)] = open_.get((m.channel, m.note), 0) - 1
             elif m.type == "pitchwheel":
                 bends += 1
         stuck = {k: v for k, v in open_.items() if v != 0}
+        problems = []
         if stuck:
-            ok = False
+            problems.append("NOTAS COLGADAS " + str(stuck))
+        if overlaps:
+            problems.append(f"SOLAPES del mismo pitch: {overlaps}")
+        ok = ok and not problems
         extra = f" tempos={tempos}" if tempos else ""
         print(f"  [{tr.name or '-':10}] notas={n:5} bends={bends:3} fin={t:6} ticks "
-              f"{'OK' if not stuck else 'NOTAS COLGADAS ' + str(stuck)}{extra}")
+              f"{'OK' if not problems else '; '.join(problems)}{extra}")
     return ok
 
 
 # ───────────────────────── inyección en FL Studio (PC) ─────────────────────────
+def _pyautogui():
+    try:
+        import pyautogui
+    except ImportError:
+        raise SystemExit("--fl/--render necesitan pyautogui:  pip install pyautogui pillow")
+    return pyautogui
+
+
 def inject_into_fl(mid_path, fl_app_mac="FL Studio", wait=7, ok_img="assets/fl_import_ok.png"):
-    import pyautogui
+    pyautogui = _pyautogui()
     pyautogui.FAILSAFE = True            # mouse a la esquina sup. izq. = abortar
     if platform.system() == "Windows":
         os.startfile(mid_path)           # requiere .mid asociado a FL Studio
@@ -351,11 +394,39 @@ def inject_into_fl(mid_path, fl_app_mac="FL Studio", wait=7, ok_img="assets/fl_i
 
 
 def render_wav():
-    import pyautogui
+    pyautogui = _pyautogui()
     mod = "command" if platform.system() == "Darwin" else "ctrl"
     pyautogui.hotkey(mod, "r")           # verificar el atajo de export en tu versión
     time.sleep(1.5)
     pyautogui.press("enter"); time.sleep(1.0); pyautogui.press("enter")
+
+
+DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ml", "checkpoints", "awe_base.pt")
+
+
+def neural_build(preset, model_path, seed, temperature, top_k, strict):
+    """Motor neuronal: el planificador de forma (PRESETS) fija secciones/BPM/tonalidad/acordes y el modelo
+    de lenguaje (pc/awegpt_lm.py) escribe las notas compás a compás. Misma salida que build()."""
+    sys.modules.setdefault("awegpt_pc", sys.modules[__name__])      # una sola copia del módulo al ejecutar como script
+    try:
+        import awegpt_lm
+    except ImportError as e:
+        raise SystemExit(f"--engine neural necesita PyTorch ({e}).  pip install torch")
+    if not os.path.exists(model_path):
+        raise SystemExit(f"no hay modelo en {model_path}\n"
+                         "entrénalo con:  python ml/train_awe.py --synthetic 120 --steps 900 --batch 6\n"
+                         "o indica otro con --model")
+    model, meta = awegpt_lm.load_model(model_path)
+    print(f"motor neuronal: {os.path.basename(model_path)} · {meta.get('params', model.n_params()) / 1e6:.2f} M params"
+          f" · entrenado con: {meta.get('trained_on', 'desconocido')}")
+
+    def prog(i, n):
+        print(f"\r  componiendo compás {i}/{n}", end="", flush=True)
+
+    out = awegpt_lm.compose(model, meta, PRESETS[preset], preset, seed=seed, temperature=temperature,
+                            top_k=top_k, strict=strict, progress=prog)
+    print()
+    return out
 
 
 def main():
@@ -364,6 +435,12 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--out", default="awegpt_out.mid")
     ap.add_argument("--stems", action="store_true", help="un .mid por instrumento (recomendado para FL Mobile)")
+    ap.add_argument("--engine", choices=("rules", "neural"), default="rules",
+                    help="rules: generador por reglas · neural: modelo de IA (necesita torch y un checkpoint)")
+    ap.add_argument("--model", default=DEFAULT_MODEL, help="checkpoint del modelo (--engine neural)")
+    ap.add_argument("--temperature", type=float, default=0.9, help="creatividad del modelo (0 = determinista)")
+    ap.add_argument("--top-k", type=int, default=40)
+    ap.add_argument("--free", action="store_true", help="neural: sin restricción de escala (solo registro y gramática)")
     ap.add_argument("--humanize", action="store_true")
     ap.add_argument("--check", metavar="MID", help="valida un .mid y sale")
     ap.add_argument("--fl", action="store_true", help="importar en FL Studio (PC) con pyautogui")
@@ -372,8 +449,16 @@ def main():
 
     if a.check:
         sys.exit(0 if check(a.check) else 1)
+    if a.render and not a.fl:
+        # sin --fl, --render pulsaba Ctrl+R / Enter en la ventana que estuviera en primer plano
+        ap.error("--render solo tiene sentido junto con --fl (exporta desde FL Studio tras importar)")
 
-    lanes, tempos, total = build(PRESETS[a.preset], a.seed, a.humanize)
+    if a.engine == "neural":
+        lanes, tempos, total = neural_build(a.preset, a.model, a.seed, a.temperature, a.top_k, not a.free)
+        if a.humanize:
+            humanize(lanes, random.Random(a.seed))
+    else:
+        lanes, tempos, total = build(PRESETS[a.preset], a.seed, a.humanize)
     path = write_midi(lanes, tempos, a.out)
     secs = total / BAR
     print(f"MIDI: {path}  ({secs:.0f} compases, {sum(l.nnotes for l in lanes.values())} notas)")

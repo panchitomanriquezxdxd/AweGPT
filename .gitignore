@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+salida/
+data/
+ml/runs/
+ml/checkpoints/*.pt
+!ml/checkpoints/awe_base.pt
+.venv/
+android/.gradle/
+android/build/
+android/app/build/

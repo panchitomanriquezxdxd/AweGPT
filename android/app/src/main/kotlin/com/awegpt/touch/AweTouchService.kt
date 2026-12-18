@@ -121,7 +121,9 @@ class AweTouchService : AccessibilityService() {
                 takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                     override fun onSuccess(r: ScreenshotResult) {
                         val hb = r.hardwareBuffer
-                        val bmp = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                        val hw = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)
+                        val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                        hw?.recycle()                                  // el bitmap de hardware retenía el buffer
                         hb.close()
                         if (cont.isActive) cont.resume(bmp)
                     }
@@ -159,7 +161,13 @@ class AweTouchService : AccessibilityService() {
     }
 
     private suspend fun awaitReady(gen: Int) {
-        while ((paused || !targetInForeground()) && gen == generation) delay(150)
+        var waited = 0L
+        while ((paused || !targetInForeground()) && gen == generation) {
+            delay(150)
+            waited += 150
+            // sin esto la cola esperaba a FL en silencio y parecía colgada
+            if (waited == 3_000L && !paused) overlay.setStatus("esperando a FL Studio Mobile en primer plano…")
+        }
     }
 
     private fun targetInForeground(): Boolean {

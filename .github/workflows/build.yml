@@ -12,8 +12,30 @@ permissions:
   contents: read
 
 jobs:
+  python-tests:
+    name: Tests Python (generador, tokenizador, modelo, chat)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install mido
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
   android-apk:
     name: Android Universal APK (armeabi-v7a + arm64-v8a)
+    needs: python-tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -50,6 +72,7 @@ jobs:
 
   windows-exe:
     name: Windows 10/11 EXE
+    needs: python-tests
     runs-on: windows-latest
     steps:
       - name: Checkout
