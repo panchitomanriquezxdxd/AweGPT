@@ -32,9 +32,8 @@ class Step(torch.nn.Module):
 
     def forward(self, ids, past=None):
         m, c = self.m, self.m.c
-        if self.prefill:                      # sin caché: evita pasar tensores de tamaño 0 desde Java
-            past = torch.zeros(c.layers, 2, 1, c.heads, 0, c.d // c.heads)
-        T_, P = ids.shape[1], past.shape[4]
+        # prefill: sin caché previa y SIN tensores de tamaño 0 en el grafo (ORT Android se cae con ellos)
+        T_, P = ids.shape[1], (0 if self.prefill else past.shape[4])
         dh = c.d // c.heads
         x = m.tok(ids) + m.pos(torch.arange(P, P + T_).unsqueeze(0))
         i = torch.arange(T_).unsqueeze(1)
@@ -43,8 +42,9 @@ class Step(torch.nn.Module):
         presents = []
         for li, blk in enumerate(m.blocks):
             q, k, v = blk.qkv(blk.ln1(x)).view(1, T_, 3, c.heads, dh).permute(2, 0, 3, 1, 4)
-            k = torch.cat([past[li, 0], k], 2)
-            v = torch.cat([past[li, 1], v], 2)
+            if not self.prefill:
+                k = torch.cat([past[li, 0], k], 2)
+                v = torch.cat([past[li, 1], v], 2)
             att = torch.softmax((q @ k.transpose(-1, -2)) / math.sqrt(dh) + mask, -1)
             y = (att @ v).transpose(1, 2).reshape(1, T_, c.d)
             x = x + blk.proj(y)

@@ -35,10 +35,17 @@ class AweLm(ctx: Context) : AutoCloseable {
     init {
         fun asset(n: String) = ctx.assets.open(n).use { it.readBytes() }.also { Diag.log("asset $n: ${it.size} bytes") }
         meta = Meta(String(asset("awe_meta.json"), Charsets.UTF_8))
+        // opciones conservadoras: sin optimizaciones agresivas (constant folding/fusiones) y pocos hilos
+        fun opts() = OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
+            setIntraOpNumThreads(2)
+            setInterOpNumThreads(1)
+        }
         Diag.log("creando sesión ONNX (prefill)")
-        prefill = env.createSession(asset("awe_prefill.onnx"), OrtSession.SessionOptions())
+        prefill = env.createSession(asset("awe_prefill.onnx"), opts())
+        Diag.log("sesión prefill creada")
         Diag.log("creando sesión ONNX (step)")
-        step = env.createSession(asset("awe_step.onnx"), OrtSession.SessionOptions())
+        step = env.createSession(asset("awe_step.onnx"), opts())
         Diag.log("modelo cargado")
     }
 
