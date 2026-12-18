@@ -19,6 +19,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import com.awegpt.ai.AweLm
+import com.awegpt.ai.Presets
+import com.awegpt.ai.Song
 import com.awegpt.touch.AweTouchService
 import com.awegpt.touch.Controller
 import com.awegpt.touch.MidiParser
@@ -31,6 +34,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var info: TextView
     private var laneIdx = 0
+    private var lm: AweLm? = null
+    private var composing = false
 
     private val pickMidi = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadMidi(uri)
@@ -46,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }.also { col.addView(it) }
 
+        btn("0 · COMPONER con IA en el móvil (y abrir en FL Studio Mobile)") { composeDialog() }
         btn("1 · Activar servicio de accesibilidad") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         btn("2 · Elegir MIDI (.mid)") { pickMidi.launch(arrayOf("audio/midi", "audio/mid", "application/octet-stream", "*/*")) }
         btn("3 · Guardar MIDI en Descargas/AweGPT (para importar en FL)") { saveToDownloads() }
@@ -110,18 +116,85 @@ class MainActivity : ComponentActivity() {
             }.show()
     }
 
-    private fun saveToDownloads() {
-        val bytes = Session.midiBytes ?: return Toast.makeText(this, "Elige un MIDI primero", Toast.LENGTH_SHORT).show()
-        if (Build.VERSION.SDK_INT < 29) return Toast.makeText(this, "Android 10+ requerido: copia el .mid a mano", Toast.LENGTH_LONG).show()
+    /** Escribe [bytes] en Descargas/AweGPT (Android 10+) y devuelve su Uri, o null si no se pudo. */
+    private fun saveBytes(bytes: ByteArray, name: String): Uri? {
+        if (Build.VERSION.SDK_INT < 29) {
+            Toast.makeText(this, "Android 10+ requerido: copia el .mid a mano", Toast.LENGTH_LONG).show()
+            return null
+        }
         val cv = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, Session.midiName.let { if (it.endsWith(".mid", true)) it else "$it.mid" })
+            put(MediaStore.Downloads.DISPLAY_NAME, if (name.endsWith(".mid", true)) name else "$name.mid")
             put(MediaStore.Downloads.MIME_TYPE, "audio/midi")
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/AweGPT")
         }
         val out = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-        if (out == null) return Toast.makeText(this, "No se pudo crear el archivo", Toast.LENGTH_LONG).show()
+        if (out == null) {
+            Toast.makeText(this, "No se pudo crear el archivo", Toast.LENGTH_LONG).show()
+            return null
+        }
         contentResolver.openOutputStream(out)!!.use { it.write(bytes) }
-        Toast.makeText(this, "Guardado en Descargas/AweGPT", Toast.LENGTH_LONG).show()
+        return out
+    }
+
+    private fun saveToDownloads() {
+        val bytes = Session.midiBytes ?: return Toast.makeText(this, "Elige un MIDI primero", Toast.LENGTH_SHORT).show()
+        if (saveBytes(bytes, Session.midiName) != null) Toast.makeText(this, "Guardado en Descargas/AweGPT", Toast.LENGTH_LONG).show()
+    }
+
+    // ───────── IA en el dispositivo (ONNX Runtime) ─────────
+    private fun composeDialog() {
+        if (composing) return Toast.makeText(this, "Ya hay una composición en curso", Toast.LENGTH_SHORT).show()
+        val names = Presets.all.keys.toList()
+        AlertDialog.Builder(this).setTitle("Estilo a componer")
+            .setItems(names.toTypedArray()) { _, i -> composeAi(names[i]) }.show()
+    }
+
+    private fun composeAi(preset: String) {
+        composing = true
+        info.text = "Cargando el modelo…"
+        Thread {
+            try {
+                val model = lm ?: AweLm(applicationContext).also { lm = it }
+                val seed = System.nanoTime() and 0xFFFF
+                val song = model.compose(Presets.all.getValue(preset), preset, seed) { i, n ->
+                    runOnUiThread { info.text = "Componiendo con IA ($preset)… compás $i/$n" }
+                }
+                val bytes = song.toMidi()
+                runOnUiThread { onComposed(bytes, "awegpt_ia_${preset}_$seed.mid", song) }
+            } catch (t: Throwable) {                       // OOM, ONNX Runtime no cargado, asset ausente…
+                runOnUiThread {
+                    composing = false
+                    info.text = "Error al componer: ${t.javaClass.simpleName}: ${t.message}"
+                }
+            }
+        }.start()
+    }
+
+    private fun onComposed(bytes: ByteArray, name: String, song: Song) {
+        composing = false
+        Session.midiBytes = bytes
+        Session.midiName = name
+        Session.parsed = MidiParser.parse(bytes)
+        laneIdx = 0
+        refresh()
+        AlertDialog.Builder(this).setTitle("Canción lista")
+            .setMessage("${song.noteCount} notas, ${song.totalTicks / 384} compases.\nSe cargó en la app: puedes dibujar un carril (paso 9).")
+            .setPositiveButton("Abrir en FL Studio Mobile") { _, _ -> openInFl(bytes, name) }
+            .setNeutralButton("Guardar en Descargas") { _, _ -> saveToDownloads() }
+            .setNegativeButton("Cerrar", null).show()
+    }
+
+    /** Guarda el .mid y lo abre con FL Studio Mobile (o con el selector si no está instalado). */
+    private fun openInFl(bytes: ByteArray, name: String) {
+        val uri = saveBytes(bytes, name) ?: return
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "audio/midi")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(Intent(view).setPackage("com.imageline.FLM"))
+        } catch (e: Exception) {
+            runCatching { startActivity(Intent.createChooser(view, "Abrir MIDI con…")) }
+                .onFailure { Toast.makeText(this, "Ninguna app abre MIDI: importa el archivo desde FL (Descargas/AweGPT)", Toast.LENGTH_LONG).show() }
+        }
     }
 
     private fun openFlAndImport() {
@@ -144,6 +217,8 @@ class MainActivity : ComponentActivity() {
         withService { Controller.draw(it, lane.notes) }
         Toast.makeText(this, "Abre el Piano Roll del instrumento en FL (5 s)", Toast.LENGTH_LONG).show()
     }
+
+    override fun onDestroy() { super.onDestroy(); lm?.close() }
 
     override fun onResume() { super.onResume(); if (::info.isInitialized) refresh() }
 }

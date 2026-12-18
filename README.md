@@ -93,6 +93,18 @@ cerrado exige Android 11+ (API 30). El APK es de instalación manual (Google Pla
 Para probar solo la lógica pura en el PC (necesita acceso a Maven Central/Gradle Plugin Portal):
 `cd android/jvm-check && gradle run --args="../../pc/ejemplo/awegpt_epic_stems/awegpt_epic_Piano.mid"`.
 
+### Componer con IA en el móvil
+
+El botón **«0 · COMPONER con IA en el móvil»** de la app elige un estilo, ejecuta el modelo en el teléfono
+(ONNX Runtime; `assets/awe_prefill.onnx` + `awe_step.onnx`, 9,7 MB) y genera el `.mid` completo. Lo carga en la app
+(puedes dibujar un carril con gestos, paso 9), lo guarda en `Descargas/AweGPT` y lo abre en FL Studio Mobile con un
+`ACTION_VIEW` (si FL no lo acepta, sale el selector de Android; si tampoco, impórtalo a mano desde esa carpeta).
+Port Kotlin de `awegpt_tokens.py`/`awegpt_lm.py` en `android/.../ai/`. Tras reentrenar:
+`python ml/export_onnx.py --model ml/checkpoints/awe.pt --out android/app/src/main/assets`.
+**Sin compilar ni probar en un teléfono.** Lo que sí está verificado: el ONNX coincide con PyTorch (|Δlogit| ≈ 5e-6),
+y `tests/test_android_port.py` falla si las constantes/presets del Kotlin se desincronizan del Python o si los
+`.onnx` quedan desactualizados. No sé cuánto tarda una canción en tu móvil ni si FL Mobile acepta el `ACTION_VIEW`.
+
 ## 3 · La IA de AweGPT
 
 **Música (`--engine neural`).** Un GPT de 1,06 M de parámetros escribe las notas de cada compás; las reglas solo
