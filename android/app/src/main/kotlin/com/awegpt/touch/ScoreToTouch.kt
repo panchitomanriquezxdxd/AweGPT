@@ -173,7 +173,7 @@ class Planner(private val vp: Viewport, private val c: Cfg) {
             var rem: List<Work> = page
             var stall = 0
             while (rem.isNotEmpty()) {
-                val hr = vp.rowsF
+                val hr = vp.rowsF.toDouble()
                 var target = if (flip) rem.minOf { it.pitch } + hr - 2.5 else rem.maxOf { it.pitch } + 1.5
                 target = target.coerceIn(hr - 1, 128.0)
                 yieldAll(scrollV(target))
