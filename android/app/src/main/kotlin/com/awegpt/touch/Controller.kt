@@ -58,7 +58,7 @@ object Controller {
     fun calibrate(svc: AweTouchService) = svc.appScope.launch {
         svc.overlay.setStatus("calibrando…")
         val pts = svc.overlay.capturePoints(Calibration.PROMPTS)
-        if (pts == null) { svc.overlay.setStatus("calibración cancelada (¿Android < 11?)"); return@launch }
+        if (pts == null) { svc.overlay.setStatus(ScreenCapture.missingHint() ?: "calibración cancelada"); return@launch }
         Store.saveCalib(svc, pts, Session.cPitch, Session.barIndex)
         Session.calib = Calibration.build(pts, Session.cPitch, Session.barIndex)
         svc.overlay.setStatus("calibrado ✓")

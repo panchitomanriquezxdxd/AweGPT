@@ -104,14 +104,17 @@ class Overlay(private val svc: AweTouchService) {
 
     /**
      * Congela la pantalla (captura) y pide un toque por cada prompt. Devuelve las coordenadas en
-     * píxeles de pantalla, o null si se cancela / no hay captura (requiere API 30+).
+     * píxeles de pantalla, o null si se cancela / no hay captura (Android 9–10: hay que permitirla antes en la app).
      */
     suspend fun capturePoints(prompts: List<String>): List<PointF>? {
         hideControls(true)
         delay(250)
         val shot = svc.screenshot()
         hideControls(false)
-        if (shot == null) return null
+        if (shot == null) {
+            ScreenCapture.missingHint()?.let { setStatus(it) }
+            return null
+        }
 
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<List<PointF>?> { cont ->

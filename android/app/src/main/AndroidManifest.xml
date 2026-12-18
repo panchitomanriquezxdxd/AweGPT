@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Android 9 (API 28) y anteriores: guardar el .mid en Descargas/AweGPT. En Android 10+ se usa MediaStore y no hace falta. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- Android 9–10: captura de pantalla con MediaProjection (en 11+ el servicio de accesibilidad captura solo) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
     <!-- Para poder lanzar FL Studio Mobile desde la macro de importación (Android 11+) -->
     <queries>
         <package android:name="com.imageline.FLM" />
@@ -32,5 +41,22 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- Sostiene la MediaProjection en Android 9–10 (Android 10 exige el tipo mediaProjection) -->
+        <service
+            android:name=".touch.CaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- URIs content:// del .mid guardado como archivo (Android 9), para abrirlo en FL sin FileUriExposedException -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.awegpt"
-        minSdk = 26          // StrokeDescription.willContinue / continueStroke
+        minSdk = 26          // StrokeDescription.willContinue / continueStroke. Android 9 (API 28) soportado: ver ScreenCapture.kt y MainActivity.saveBytes
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
