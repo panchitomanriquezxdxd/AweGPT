@@ -23,7 +23,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import awegpt_pc as pc  # noqa: E402
 
-DEFAULT_PERSONA = os.path.join(HERE, "persona", "awe.md")
+import awegpt_core as core  # noqa: E402
+
+DEFAULT_PERSONA = core.resource("persona", "awe.md") if hasattr(sys, "_MEIPASS") else os.path.join(HERE, "persona", "awe.md")
 DEFAULT_CHAT_MODEL = os.environ.get("AWEGPT_CHAT_MODEL", "claude-sonnet-5-5")
 DEFAULT_CKPT = os.environ.get("AWEGPT_MODEL", pc.DEFAULT_MODEL)
 
@@ -85,32 +87,15 @@ class Chat:
     def tool_compose(self, preset, seed=None, engine=None, temperature=0.9, stems=True) -> dict:
         if preset not in pc.PRESETS:
             raise ValueError(f"preset desconocido: {preset}")
-        engine = engine or ("neural" if os.path.exists(self.ckpt) else "rules")
-        seed = int(seed) if seed is not None else random.randrange(1, 10_000)
-        note = None
-        if engine == "neural" and not os.path.exists(self.ckpt):
-            engine, note = "rules", "no hay checkpoint del modelo: se usó el generador por reglas"
-        if engine == "neural":
-            lanes, tempos, total = pc.neural_build(preset, self.ckpt, seed, float(temperature), 40, True)
-        else:
-            lanes, tempos, total = pc.build(pc.PRESETS[preset], seed)
-        name = f"{preset}_{engine}_{seed}.mid"
-        path = pc.write_midi(lanes, tempos, os.path.join(self.out_dir, name))
-        files = [os.path.relpath(path, self.out_dir)]
-        if stems:
-            stem = os.path.splitext(name)[0]
-            files += [os.path.relpath(p, self.out_dir)
-                      for p in pc.write_stems(lanes, tempos, os.path.join(self.out_dir, stem + "_stems"), stem)]
-        res = dict(engine=engine, preset=preset, seed=seed, bars=round(total / pc.BAR),
-                   notes=sum(l.nnotes for l in lanes.values()), bpm_changes=[b for _, b in tempos],
-                   valid=_quiet_check(path), files=files, folder=self.out_dir)
-        if note:
-            res["aviso"] = note
+        engine = engine or ("neural" if core.neural_available(self.ckpt)[0] else "rules")
+        res = core.compose_files(preset, self.out_dir, engine, seed, temperature, True, stems, self.ckpt)
+        res["files"] = [os.path.relpath(f, self.out_dir) for f in res["files"]]
+        res.pop("path")
         return res
 
     def tool_check(self, file) -> dict:
         path = self._safe_path(file)
-        return dict(file=file, valid=_quiet_check(path))
+        return dict(file=file, valid=core.quiet_check(path))
 
     def run_tool(self, name: str, args: dict):
         try:
@@ -138,13 +123,6 @@ class Chat:
                     results.append({"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": err})
             self.messages.append({"role": "user", "content": results})
         return "(demasiadas llamadas a herramientas seguidas; vuelve a pedírmelo más concreto)"
-
-
-def _quiet_check(path: str) -> bool:
-    import contextlib
-    import io
-    with contextlib.redirect_stdout(io.StringIO()):
-        return pc.check(path)
 
 
 def main():

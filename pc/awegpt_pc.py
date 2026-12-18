@@ -401,10 +401,11 @@ def render_wav():
     pyautogui.press("enter"); time.sleep(1.0); pyautogui.press("enter")
 
 
-DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ml", "checkpoints", "awe_base.pt")
+DEFAULT_MODEL = (os.path.join(sys._MEIPASS, "ml", "checkpoints", "awe_base.pt") if hasattr(sys, "_MEIPASS") else
+                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ml", "checkpoints", "awe_base.pt"))
 
 
-def neural_build(preset, model_path, seed, temperature, top_k, strict):
+def neural_build(preset, model_path, seed, temperature, top_k, strict, progress=None):
     """Motor neuronal: el planificador de forma (PRESETS) fija secciones/BPM/tonalidad/acordes y el modelo
     de lenguaje (pc/awegpt_lm.py) escribe las notas compás a compás. Misma salida que build()."""
     sys.modules.setdefault("awegpt_pc", sys.modules[__name__])      # una sola copia del módulo al ejecutar como script
@@ -421,7 +422,10 @@ def neural_build(preset, model_path, seed, temperature, top_k, strict):
           f" · entrenado con: {meta.get('trained_on', 'desconocido')}")
 
     def prog(i, n):
-        print(f"\r  componiendo compás {i}/{n}", end="", flush=True)
+        if progress:
+            progress(i, n)
+        elif sys.stdout is not None:
+            print(f"\r  componiendo compás {i}/{n}", end="", flush=True)
 
     out = awegpt_lm.compose(model, meta, PRESETS[preset], preset, seed=seed, temperature=temperature,
                             top_k=top_k, strict=strict, progress=prog)
@@ -430,6 +434,10 @@ def neural_build(preset, model_path, seed, temperature, top_k, strict):
 
 
 def main():
+    if len(sys.argv) == 1 and getattr(sys, "frozen", False) or "--gui" in sys.argv:
+        import awegpt_gui                     # doble clic en el .exe (o --gui): abre la ventana
+        awegpt_gui.run()
+        return
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--preset", choices=PRESETS, default="epic")
     ap.add_argument("--seed", type=int, default=None)

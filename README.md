@@ -48,6 +48,21 @@ instrumento tiene su propio Piano Roll. No uses `--humanize` si el MIDI alimenta
 `--fl` abre el `.mid` en FL Studio (Windows: requiere `.mid` asociado a FL; macOS: `open -a`), y `--render` exporta WAV.
 Ambos dependen de la versión de FL: pruébalos a mano antes de fiarte de ellos.
 
+### Ventana (GUI) y .exe
+
+Doble clic en el `.exe` (o `python pc/awegpt_pc.py --gui`) abre la ventana con tres pestañas: **Componer** (estilo, motor
+reglas/IA, semilla, creatividad, stems, carpeta, abrir en FL), **Chat** (pegas tu clave de Anthropic) y **Personalidad**.
+Por defecto escribe en `~/AweGPT/salida`. El CI publica tres ejecutables:
+
+| Archivo | Contenido |
+|---|---|
+| `AweGPT-Windows-x64.exe` | Ventana + reglas + chat. Ligero. **No** lleva la IA neuronal (la pestaña lo avisa) |
+| `AweGPT-IA-Windows-x64.exe` | Lo mismo + PyTorch + el modelo: es el que usa la IA neuronal. Pesado y arranca lento |
+| `AweGPT-CLI-Windows-x64.exe` | Línea de comandos (`--check`, `--stems`…) |
+
+La ventana se probó aquí en un escritorio virtual (Linux, motor de reglas). **Los .exe no se han construido ni abierto en
+Windows**; revisa el primer build de CI.
+
 ## 2 · FL Studio Mobile (Android)
 
 ### Ruta A — importar el MIDI (recomendada)

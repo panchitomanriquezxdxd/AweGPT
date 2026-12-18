@@ -63,5 +63,19 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(chat.run_tool("otra", {})[1])
 
 
+class CoreTests(unittest.TestCase):
+    def test_compose_files_reglas_y_progreso(self):
+        import awegpt_core as core
+        with tempfile.TemporaryDirectory() as d:
+            r = core.compose_files("rock", d, "rules", seed=2, stems=False)
+            self.assertTrue(r["valid"]); self.assertTrue(os.path.exists(r["path"]))
+
+    def test_neural_sin_checkpoint_avisa(self):
+        import awegpt_core as core
+        with tempfile.TemporaryDirectory() as d:
+            r = core.compose_files("rock", d, "neural", seed=2, stems=False, ckpt=os.path.join(d, "x.pt"))
+            self.assertEqual(r["engine"], "rules"); self.assertIn("aviso", r)
+
+
 if __name__ == "__main__":
     unittest.main()

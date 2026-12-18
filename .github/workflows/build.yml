@@ -89,14 +89,31 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r pc/requirements.txt
-          pip install pyinstaller
+          pip install -r pc/requirements.txt anthropic pyinstaller
 
-      - name: Build standalone EXE
+      - name: Build GUI EXE (ligero - reglas + chat)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name AweGPT --paths pc `
+            --add-data "pc/persona;persona" `
+            pc/awegpt_pc.py
+
+      - name: Build CLI EXE
         shell: pwsh
         run: |
           pyinstaller --noconfirm --clean --onefile --console `
-            --name AweGPT `
+            --name AweGPT-CLI --paths pc `
+            pc/awegpt_pc.py
+
+      - name: Build GUI EXE con IA neuronal (PyTorch CPU + modelo, pesado)
+        shell: pwsh
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name AweGPT-IA --paths pc `
+            --add-data "pc/persona;persona" `
+            --add-data "ml/checkpoints/awe_base.pt;ml/checkpoints" `
             pc/awegpt_pc.py
 
       - name: Stage Windows build
@@ -104,12 +121,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
           Copy-Item dist/AweGPT.exe dist/windows/AweGPT-Windows-x64.exe
+          Copy-Item dist/AweGPT-CLI.exe dist/windows/AweGPT-CLI-Windows-x64.exe
+          Copy-Item dist/AweGPT-IA.exe dist/windows/AweGPT-IA-Windows-x64.exe
 
-      - name: Upload Windows EXE
+      - name: Upload Windows EXEs
         uses: actions/upload-artifact@v4
         with:
           name: AweGPT-Windows-x64
-          path: dist/windows/AweGPT-Windows-x64.exe
+          path: dist/windows/*.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -139,4 +158,6 @@ jobs:
           files: |
             release-assets/AweGPT-Android-Universal.apk
             release-assets/AweGPT-Windows-x64.exe
+            release-assets/AweGPT-IA-Windows-x64.exe
+            release-assets/AweGPT-CLI-Windows-x64.exe
           generate_release_notes: true
