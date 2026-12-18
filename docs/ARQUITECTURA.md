@@ -75,6 +75,10 @@ Perfil de luminancia por columnas (y por filas) de la rejilla, filtrado paso-alt
 correlación cruzada normalizada alrededor del valor esperado (refinamiento parabólico sub-píxel); el zoom real, el máximo
 sobre una rejilla de razones ±12 % alrededor del esperado. Calibración inicial: 8 toques sobre una captura congelada
 (`Calibration.PROMPTS`). Captura con `AccessibilityService.takeScreenshot` (API 30+), sin diálogo de MediaProjection.
+En Android 9–10 (API 26–29) ese método no existe: `AweTouchService.screenshot()` recurre a MediaProjection
+(`ScreenCapture`/`CaptureService`), autorizada una vez por el usuario. Se mantiene un VirtualDisplay del tamaño exacto de la
+pantalla (las coordenadas de la captura coinciden con las de los gestos) y se conserva el último fotograma, porque un
+VirtualDisplay solo emite cuando la imagen cambia.
 
 ## 2. Concurrencia (AweTouchService)
 
@@ -125,4 +129,6 @@ No valida cómo responde FL Studio Mobile real (snap, scroll, qué hace un arras
 
 - El uso de `AccessibilityService` para un agente autónomo no encaja en las políticas de Google Play ⇒ APK de instalación manual.
 - Android 13+: el usuario debe permitir *ajustes restringidos* antes de activar el servicio.
+- Android 9–10: diálogo de MediaProjection (botón 1b) y notificación persistente mientras la captura esté activa; en Android 9
+  el `.mid` se guarda como archivo en `Download/AweGPT` (permiso `WRITE_EXTERNAL_STORAGE`, solo hasta API 28) y se comparte con FileProvider.
 - macOS: conceder Accesibilidad y Grabación de pantalla a la app para que `pyautogui` funcione.

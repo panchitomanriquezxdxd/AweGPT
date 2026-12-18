@@ -1,11 +1,16 @@
 package com.awegpt
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -19,16 +24,21 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.awegpt.ai.AweLm
 import com.awegpt.ai.Diag
 import com.awegpt.ai.Presets
 import com.awegpt.ai.Song
 import com.awegpt.touch.AweTouchService
+import com.awegpt.touch.CaptureService
 import com.awegpt.touch.Controller
 import com.awegpt.touch.MidiParser
+import com.awegpt.touch.ScreenCapture
 import com.awegpt.touch.Session
 import com.awegpt.touch.Store
 import kotlinx.coroutines.launch
+import java.io.File
 
 /** UI mínima y programática (sin layouts XML). */
 class MainActivity : ComponentActivity() {
@@ -40,6 +50,15 @@ class MainActivity : ComponentActivity() {
 
     private val pickMidi = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadMidi(uri)
+    }
+
+    /** Acción en espera del permiso de almacenamiento (solo Android 9, ver [withStorage]). */
+    private var pendingStorage: (() -> Unit)? = null
+    private val askStorage = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pendingStorage
+        pendingStorage = null
+        if (granted) action?.invoke()
+        else Toast.makeText(this, "Sin permiso de almacenamiento: copia el .mid a mano", Toast.LENGTH_LONG).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,6 +75,8 @@ class MainActivity : ComponentActivity() {
 
         btn("0 · COMPONER con IA en el móvil (y abrir en FL Studio Mobile)") { composeDialog() }
         btn("1 · Activar servicio de accesibilidad") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        if (ScreenCapture.needed)       // Android 9–10: sin esto no hay captura (calibración, macros, lazo cerrado)
+            btn("1b · Permitir captura de pantalla (Android 9–10)") { askCapture() }
         btn("2 · Elegir MIDI (.mid)") { pickMidi.launch(arrayOf("audio/midi", "audio/mid", "application/octet-stream", "*/*")) }
         btn("3 · Guardar MIDI en Descargas/AweGPT (para importar en FL)") { saveToDownloads() }
         btn("4 · Elegir carril a dibujar") { chooseLane() }
@@ -91,6 +112,7 @@ class MainActivity : ComponentActivity() {
         info.text = buildString {
             append("AweGPT 0.1 — prototipo\n")
             append("Servicio: ${if (AweTouchService.instance != null) "activo ✓" else "inactivo"}\n")
+            if (ScreenCapture.needed) append("Captura de pantalla: ${if (ScreenCapture.isReady) "permitida ✓" else "pendiente (botón 1b)"}\n")
             append("Calibración: ${if (Session.calib != null) "guardada ✓" else "pendiente"}\n")
             append("MIDI: ${if (p != null) "${Session.midiName} — ${p.tracks.size} carriles, ${p.tempos.size} cambios de tempo" else "ninguno"}\n")
             if (lane != null) append("Carril: ${lane.name} (${lane.notes.size} notas)")
@@ -121,14 +143,34 @@ class MainActivity : ComponentActivity() {
             }.show()
     }
 
-    /** Escribe [bytes] en Descargas/AweGPT (Android 10+) y devuelve su Uri, o null si no se pudo. */
+    /**
+     * Ejecuta [action] cuando se puede escribir en Descargas. Android 10+ no pide nada (MediaStore);
+     * Android 9 necesita el permiso WRITE_EXTERNAL_STORAGE en tiempo de ejecución: se pide y, si se concede, se ejecuta.
+     */
+    private fun withStorage(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 29 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        ) return action()
+        pendingStorage = action
+        askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    }
+
+    /** Escribe [bytes] en Descargas/AweGPT y devuelve su Uri, o null si no se pudo. Llamar siempre dentro de [withStorage]. */
     private fun saveBytes(bytes: ByteArray, name: String): Uri? {
-        if (Build.VERSION.SDK_INT < 29) {
-            Toast.makeText(this, "Android 10+ requerido: copia el .mid a mano", Toast.LENGTH_LONG).show()
-            return null
+        val fileName = File(if (name.endsWith(".mid", true)) name else "$name.mid").name   // .name: sin rutas ni ".."
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) saveViaMediaStore(bytes, fileName) else saveViaFile(bytes, fileName)
+        } catch (e: Exception) {
+            Diag.log("SAVE_ERR ${android.util.Log.getStackTraceString(e)}")
+            Toast.makeText(this, "No se pudo guardar: ${e.message}", Toast.LENGTH_LONG).show()
+            null
         }
+    }
+
+    /** Android 10+: MediaStore.Downloads, sin permisos. */
+    private fun saveViaMediaStore(bytes: ByteArray, fileName: String): Uri? {
         val cv = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, if (name.endsWith(".mid", true)) name else "$name.mid")
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
             put(MediaStore.Downloads.MIME_TYPE, "audio/midi")
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/AweGPT")
         }
@@ -141,9 +183,45 @@ class MainActivity : ComponentActivity() {
         return out
     }
 
-    private fun saveToDownloads() {
-        val bytes = Session.midiBytes ?: return Toast.makeText(this, "Elige un MIDI primero", Toast.LENGTH_SHORT).show()
+    /**
+     * Android 9: archivo real en Download/AweGPT (MediaStore.Downloads no existe antes de la API 29).
+     * El Uri sale de un FileProvider: un file:// provoca FileUriExposedException al abrirlo con otra app.
+     */
+    private fun saveViaFile(bytes: ByteArray, fileName: String): Uri? {
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AweGPT")
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            Toast.makeText(this, "No se pudo crear Descargas/AweGPT", Toast.LENGTH_LONG).show()
+            return null
+        }
+        val f = File(dir, fileName)
+        f.writeBytes(bytes)
+        MediaScannerConnection.scanFile(this, arrayOf(f.absolutePath), arrayOf("audio/midi"), null)   // que aparezca en el explorador
+        return FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+    }
+
+    private fun saveToDownloads() = withStorage {
+        val bytes = Session.midiBytes ?: return@withStorage Toast.makeText(this, "Elige un MIDI primero", Toast.LENGTH_SHORT).show()
         if (saveBytes(bytes, Session.midiName) != null) Toast.makeText(this, "Guardado en Descargas/AweGPT", Toast.LENGTH_LONG).show()
+    }
+
+    // ───────── captura de pantalla en Android 9–10 (en 11+ el servicio captura solo) ─────────
+    private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode == RESULT_OK && data != null) {
+            ContextCompat.startForegroundService(
+                this, Intent(this, CaptureService::class.java)
+                    .putExtra(CaptureService.EXTRA_CODE, r.resultCode).putExtra(CaptureService.EXTRA_DATA, data)
+            )
+            Toast.makeText(this, "Captura de pantalla permitida", Toast.LENGTH_SHORT).show()
+            Handler(Looper.getMainLooper()).postDelayed({ if (::info.isInitialized) refresh() }, 800)
+        } else {
+            Toast.makeText(this, "Sin captura no hay calibración ni lazo cerrado", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun askCapture() {
+        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        captureLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
     // ───────── IA en el dispositivo (ONNX Runtime) ─────────
@@ -205,8 +283,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Guarda el .mid y lo abre con FL Studio Mobile (o con el selector si no está instalado). */
-    private fun openInFl(bytes: ByteArray, name: String) {
-        val uri = saveBytes(bytes, name) ?: return
+    private fun openInFl(bytes: ByteArray, name: String) = withStorage {
+        val uri = saveBytes(bytes, name) ?: return@withStorage
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "audio/midi")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try {
@@ -235,7 +313,12 @@ class MainActivity : ComponentActivity() {
         val lane = Session.parsed?.tracks?.getOrNull(laneIdx)
             ?: return Toast.makeText(this, "Elige MIDI y carril", Toast.LENGTH_SHORT).show()
         withService { Controller.draw(it, lane.notes) }
-        Toast.makeText(this, "Abre el Piano Roll del instrumento en FL (5 s)", Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            this,
+            ScreenCapture.missingHint()?.let { "Sin captura se dibuja a ciegas (poco fiable): $it" }
+                ?: "Abre el Piano Roll del instrumento en FL (5 s)",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     override fun onDestroy() { super.onDestroy(); lm?.close() }

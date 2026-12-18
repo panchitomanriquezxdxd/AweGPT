@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.RequiresApi
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -113,9 +114,27 @@ class AweTouchService : AccessibilityService() {
         }
     }
 
-    /** Captura de pantalla (API 30+). Reintenta: el sistema limita la frecuencia. */
-    suspend fun screenshot(): Bitmap? {
-        if (Build.VERSION.SDK_INT < 30) return null
+    /**
+     * Captura de pantalla. Android 11+: `takeScreenshot` del propio servicio (sin diálogos).
+     * Android 9–10: MediaProjection ([ScreenCapture]), que el usuario autoriza una vez desde la app.
+     * null si no hay forma de capturar (en Android 9–10: falta ese permiso).
+     */
+    suspend fun screenshot(): Bitmap? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) systemScreenshot() else projectionScreenshot()
+
+    private suspend fun projectionScreenshot(): Bitmap? {
+        if (!ScreenCapture.isReady) return null
+        repeat(3) {
+            // el VirtualDisplay se crea del tamaño exacto de la pantalla: así las coordenadas de la captura == las del gesto
+            ScreenCapture.grab(screenW, screenH, resources.displayMetrics.densityDpi)?.let { return it }
+            delay(300)
+        }
+        return null
+    }
+
+    /** API 30+. Reintenta: el sistema limita la frecuencia. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun systemScreenshot(): Bitmap? {
         repeat(3) {
             val bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
                 takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {

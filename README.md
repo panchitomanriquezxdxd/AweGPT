@@ -74,6 +74,7 @@ Windows**; revisa el primer build de CI.
 ### Ruta B — dibujar con gestos
 1. Compila e instala el APK (abajo) y activa el servicio en *Ajustes → Accesibilidad*.
    En Android 13+ primero: *Info de la app → ⋮ → Permitir ajustes restringidos*.
+   **En Android 9–10** pulsa además *1b · Permitir captura de pantalla* y acepta el diálogo del sistema (ver abajo).
 2. En FL abre el Piano Roll del instrumento, desplázalo al inicio (compás 1) y pulsa *5 · Calibrar*:
    8 toques sobre una captura congelada (rejilla, dos teclas DO, dos líneas de compás, regla y teclas).
    El pitch del DO marcado se introduce en la app (en FL, C5 = 60).
@@ -86,9 +87,22 @@ Si en tu build el scroll no se hace arrastrando la regla/teclas (p. ej. se usa p
 `vScrollX` en `Calibration.build` y/o `Planner.scrollH/scrollV`.
 
 ### Compilar el APK
-Abre la carpeta `android/` en Android Studio (genera el wrapper de Gradle). `minSdk 26`; la captura de pantalla para el lazo
-cerrado exige Android 11+ (API 30). El APK es de instalación manual (Google Play no admite este uso del
-`AccessibilityService`). Las versiones de AGP/Kotlin son de referencia: súbelas si Android Studio lo sugiere.
+Abre la carpeta `android/` en Android Studio (genera el wrapper de Gradle). `minSdk 26` (Android 8+), con soporte explícito
+de **Android 9**. El APK es de instalación manual (Google Play no admite este uso del `AccessibilityService`). Las
+versiones de AGP/Kotlin son de referencia: súbelas si Android Studio lo sugiere.
+
+### Android 9 y 10: qué cambia
+Dos cosas que en Android 11+ vienen de serie no existen antes, y la app tiene un respaldo para cada una:
+
+| Función | Android 11+ | Android 9–10 |
+|---|---|---|
+| Captura de pantalla (calibrar, grabar macros, lazo cerrado) | `AccessibilityService.takeScreenshot` | MediaProjection (`ScreenCapture.kt`): botón **1b** y diálogo del sistema; queda una notificación mientras esté activa |
+| Guardar el `.mid` en `Descargas/AweGPT` | MediaStore, sin permisos | Archivo real + permiso de almacenamiento (se pide al guardar) + FileProvider para abrirlo en FL |
+
+Notas: el permiso de captura es de un solo uso por proyección; si el sistema cierra la app o el servicio, vuelve a pulsar
+*1b*. Sin captura, calibrar y grabar macros no funcionan y el dibujado pasa a lazo abierto (poco fiable, ver
+`docs/ARQUITECTURA.md`). **Esta compatibilidad no se ha compilado ni probado en un teléfono con Android 9**: revisa el
+primer build de CI y prueba *1b → 5 · Calibrar* y *3 · Guardar MIDI*.
 
 Para probar solo la lógica pura en el PC (necesita acceso a Maven Central/Gradle Plugin Portal):
 `cd android/jvm-check && gradle run --args="../../pc/ejemplo/awegpt_epic_stems/awegpt_epic_Piano.mid"`.

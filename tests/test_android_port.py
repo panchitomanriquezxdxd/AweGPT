@@ -63,6 +63,52 @@ class KotlinPort(unittest.TestCase):
         self.assertEqual([(n, int(c), int(p)) for n, c, p in found], list(pc.INSTRUMENTS))
 
 
+class Android9Compat(unittest.TestCase):
+    """Comprobaciones estáticas de la compatibilidad con Android 9 (no compilan Kotlin: solo evitan regresiones obvias)."""
+    APP = os.path.join(ROOT, "android/app/src/main")
+
+    @staticmethod
+    def read(*parts):
+        with open(os.path.join(*parts), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_minsdk_cubre_android9(self):
+        g = self.read(ROOT, "android/app/build.gradle.kts")
+        self.assertLessEqual(int(re.search(r"minSdk = (\d+)", g).group(1)), 28)
+
+    def test_manifest(self):
+        m = self.read(self.APP, "AndroidManifest.xml")
+        self.assertRegex(m, r'WRITE_EXTERNAL_STORAGE"\s+android:maxSdkVersion="28"')
+        self.assertIn("android.permission.FOREGROUND_SERVICE", m)
+        self.assertRegex(m, r'\.touch\.CaptureService"[^>]*foregroundServiceType="mediaProjection"')
+        self.assertIn("${applicationId}.fileprovider", m)
+        self.assertIn("@xml/file_paths", m)
+        self.assertIn('path="Download/AweGPT/"', self.read(self.APP, "res/xml/file_paths.xml"))
+
+    def test_fileprovider_coincide_con_el_codigo(self):
+        main = self.read(self.APP, "kotlin/com/awegpt/MainActivity.kt")
+        self.assertIn('"$packageName.fileprovider"', main)
+
+    def test_apis_nuevas_solo_con_guarda(self):
+        main = self.read(self.APP, "kotlin/com/awegpt/MainActivity.kt")
+        # MediaStore.Downloads es API 29: solo dentro de saveViaMediaStore, que se llama bajo SDK_INT >= 29
+        self.assertIn("if (Build.VERSION.SDK_INT >= 29) saveViaMediaStore", main)
+        body = main.split("private fun saveViaMediaStore", 1)[1].split("private fun saveViaFile", 1)[0]
+        self.assertIn("MediaStore.Downloads", body)
+        self.assertEqual(main.count("MediaStore.Downloads.EXTERNAL_CONTENT_URI"), 1)
+        # takeScreenshot es API 30: solo en systemScreenshot (@RequiresApi) y screenshot() elige según la versión
+        svc = self.read(self.APP, "kotlin/com/awegpt/touch/AweTouchService.kt")
+        self.assertRegex(svc, r"@RequiresApi\(Build\.VERSION_CODES\.R\)\s+private suspend fun systemScreenshot")
+        self.assertIn("if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) systemScreenshot() else projectionScreenshot()", svc)
+        self.assertEqual(svc.count("takeScreenshot("), 1)
+
+    def test_servicio_de_captura(self):
+        sc = self.read(self.APP, "kotlin/com/awegpt/touch/ScreenCapture.kt")
+        self.assertIn("FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION", sc)
+        # startForeground antes de pedir la proyección (Android 10 lo exige)
+        self.assertLess(sc.index("goForeground()\n"), sc.index("mgr.getMediaProjection"))
+
+
 class OnnxAssets(unittest.TestCase):
     def test_assets_coinciden_con_el_checkpoint(self):
         try:
